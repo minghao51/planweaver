@@ -1,6 +1,6 @@
 import pytest
 from datetime import datetime, timezone
-from src.planweaver.models.plan import (
+from planweaver.models.plan import (
     Plan,
     ExecutionStep,
     StepStatus,

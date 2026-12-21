@@ -1,240 +1,273 @@
+import json
+from types import SimpleNamespace
+
 import pytest
-from unittest.mock import Mock, patch, MagicMock
+from pydantic import BaseModel
+
+import planweaver.services.llm_gateway as llm_gateway_module
+from planweaver.config import get_settings
+from planweaver.db.database import get_session
+from planweaver.db.models import AvailableModel
+from planweaver.services.llm_gateway import LLMGateway
+
+MESSAGES = [{"role": "user", "content": "Hello"}]
 
 
-class TestLLMGateway:
-    def test_complete_returns_content(self):
-        mock_response = Mock()
-        mock_response.choices = [Mock()]
-        mock_response.choices[0].message.content = "test response"
-        mock_response.usage = Mock()
-        mock_response.usage.dict.return_value = {
-            "prompt_tokens": 10,
-            "completion_tokens": 5,
-        }
+class _SampleSchema(BaseModel):
+    key: str
+    count: int = 0
 
-        with patch("src.planweaver.services.llm_gateway.completion", return_value=mock_response):
-            from src.planweaver.services.llm_gateway import LLMGateway
 
-            gateway = LLMGateway()
-            result = gateway.complete(model="test/model", messages=[{"role": "user", "content": "hello"}])
+def test_complete_returns_content_model_and_usage(gateway, fake_llm):
+    fake_llm.queue("test response")
 
-            assert result["content"] == "test response"
-            assert result["model"] == "test/model"
-            assert result["usage"] is not None
+    result = gateway.complete(
+        model="deepseek/deepseek-chat",
+        messages=[{"role": "user", "content": "hello"}],
+        max_tokens=256,
+    )
 
-    def test_complete_with_json_mode(self):
-        mock_response = Mock()
-        mock_response.choices = [Mock()]
-        mock_response.choices[0].message.content = '{"key": "value"}'
-        mock_response.usage = Mock()
-        mock_response.usage.dict.return_value = {
-            "prompt_tokens": 10,
-            "completion_tokens": 5,
-        }
+    assert result == {
+        "content": "test response",
+        "model": "deepseek/deepseek-chat",
+        "usage": {"prompt_tokens": 10, "completion_tokens": 5},
+    }
+    call = fake_llm.calls[-1]
+    assert call["vendor"] == "litellm"
+    assert call["messages"] == [{"role": "user", "content": "hello"}]
+    assert call["max_tokens"] == 256
 
-        with patch("src.planweaver.services.llm_gateway.completion", return_value=mock_response):
-            with patch("src.planweaver.services.llm_gateway.json_repair") as mock_repair:
-                mock_repair.repair_json.return_value = '{"key": "value"}'
 
-                from src.planweaver.services.llm_gateway import LLMGateway
+@pytest.mark.parametrize(
+    "raw_content",
+    [
+        '{"key": "value"',
+        '```json\n{"key": "value"}\n```',
+        '{"key": "value",}',
+    ],
+    ids=["truncated", "fenced", "trailing-comma"],
+)
+def test_complete_json_mode_repairs_payload(gateway, fake_llm, raw_content):
+    fake_llm.queue(raw_content)
 
-                gateway = LLMGateway()
-                result = gateway.complete(
-                    model="test/model",
-                    messages=[{"role": "user", "content": "hello"}],
-                    json_mode=True,
-                )
+    result = gateway.complete(
+        model="deepseek/deepseek-chat",
+        messages=MESSAGES,
+        json_mode=True,
+    )
 
-                assert result["content"] == '{"key": "value"}'
-                mock_repair.repair_json.assert_called_once()
+    assert json.loads(result["content"]) == {"key": "value"}
 
-    def test_get_available_models_returns_list(self):
-        from src.planweaver.services.llm_gateway import LLMGateway
 
-        gateway = LLMGateway()
-        models = gateway.get_available_models()
+@pytest.mark.asyncio
+@pytest.mark.parametrize(
+    ("model", "expected_vendor"),
+    [
+        ("gemini-2.5-flash", "gemini"),
+        ("models/gemini-2.5-flash", "gemini"),
+        ("gemini-3-flash", "gemini"),
+        ("deepseek/deepseek-chat", "litellm"),
+        ("openai/gpt-4o", "litellm"),
+        ("anthropic/claude-3-5-sonnet-20241022", "litellm"),
+    ],
+)
+async def test_routing_sync_and_async(gateway, fake_llm, model, expected_vendor):
+    fake_llm.queue("sync reply", "async reply")
 
-        assert isinstance(models, list)
-        assert len(models) > 0
-        assert all("id" in m and "name" in m for m in models)
+    sync_result = gateway.complete(model=model, messages=MESSAGES)
 
-    def test_get_available_models_contains_gemini(self):
-        from src.planweaver.services.llm_gateway import LLMGateway
+    assert sync_result["content"] == "sync reply"
+    assert sync_result["model"] == model
+    assert fake_llm.calls[-1]["vendor"] == expected_vendor
 
-        gateway = LLMGateway()
-        models = gateway.get_available_models()
-        model_ids = [m["id"] for m in models]
+    async_result = await gateway.acomplete(model=model, messages=MESSAGES)
 
-        assert any("gemini" in mid for mid in model_ids), "Should contain Gemini models"
+    assert async_result["content"] == "async reply"
+    assert async_result["model"] == model
+    assert fake_llm.calls[-1]["vendor"] == expected_vendor
+    assert fake_llm.models_called == [model, model]
 
-    def test_get_available_models_contains_google_provider(self):
-        from src.planweaver.services.llm_gateway import LLMGateway
 
-        gateway = LLMGateway()
-        models = gateway.get_available_models()
+def test_complete_converts_messages_for_gemini_vendor_payload(gateway, fake_llm):
+    fake_llm.queue("gemini reply")
 
-        google_models = [m for m in models if m.get("provider") == "google"]
-        assert len(google_models) > 0, "Should contain Google provider models"
-        assert any("gemini-2.5-flash" in m["id"] for m in google_models), "Should contain Gemini 2.5 Flash"
-
-    @pytest.mark.asyncio
-    async def test_acomplete_returns_content(self):
-        mock_response = Mock()
-        mock_response.choices = [Mock()]
-        mock_response.choices[0].message.content = "async response"
-        mock_response.usage = Mock()
-        mock_response.usage.dict.return_value = {
-            "prompt_tokens": 10,
-            "completion_tokens": 5,
-        }
-
-        with patch(
-            "src.planweaver.services.llm_gateway.acompletion",
-            return_value=mock_response,
-        ):
-            from src.planweaver.services.llm_gateway import LLMGateway
-
-            gateway = LLMGateway()
-            result = await gateway.acomplete(model="test/model", messages=[{"role": "user", "content": "hello"}])
-
-            assert result["content"] == "async response"
-
-    def test_repair_json_handles_invalid_json(self):
-        from src.planweaver.services.llm_gateway import LLMGateway
-
-        gateway = LLMGateway()
-
-        result = gateway._repair_json("{invalid json")
-
-        assert isinstance(result, str)
-
-    def test_is_gemini_model_with_gemini_prefix(self):
-        from src.planweaver.services.llm_gateway import LLMGateway
-
-        gateway = LLMGateway()
-
-        assert gateway._is_gemini_model("gemini-2.5-flash") is True
-        assert gateway._is_gemini_model("gemini-3-flash") is True
-        assert gateway._is_gemini_model("gemini-3-pro") is True
-
-    def test_is_gemini_model_with_models_prefix(self):
-        from src.planweaver.services.llm_gateway import LLMGateway
-
-        gateway = LLMGateway()
-
-        assert gateway._is_gemini_model("models/gemini-2.5-flash") is True
-
-    def test_is_gemini_model_with_non_gemini(self):
-        from src.planweaver.services.llm_gateway import LLMGateway
-
-        gateway = LLMGateway()
-
-        assert gateway._is_gemini_model("deepseek/deepseek-chat") is False
-        assert gateway._is_gemini_model("anthropic/claude-3-5-sonnet") is False
-        assert gateway._is_gemini_model("openai/gpt-4o") is False
-
-    def test_convert_messages_for_gemini(self):
-        from src.planweaver.services.llm_gateway import LLMGateway
-
-        gateway = LLMGateway()
-
-        messages = [
+    result = gateway.complete(
+        model="gemini-2.5-flash",
+        messages=[
             {"role": "user", "content": "Hello"},
             {"role": "system", "content": "You are helpful"},
             {"role": "assistant", "content": "Hi there!"},
-        ]
+        ],
+    )
 
-        result = gateway._convert_messages_for_gemini(messages)
+    assert result["content"] == "gemini reply"
+    call = fake_llm.calls[-1]
+    assert call["vendor"] == "gemini"
+    assert call["model"] == "gemini-2.5-flash"
+    assert [content["role"] for content in call["contents"]] == [
+        "user",
+        "user",
+        "model",
+    ]
+    assert [content["parts"][0]["text"] for content in call["contents"]] == [
+        "Hello",
+        "You are helpful",
+        "Hi there!",
+    ]
 
-        assert len(result) == 3
-        assert result[0]["role"] == "user"
-        assert result[0]["parts"][0]["text"] == "Hello"
-        assert result[1]["role"] == "user"
-        assert result[1]["parts"][0]["text"] == "You are helpful"
-        assert result[2]["role"] == "model"
-        assert result[2]["parts"][0]["text"] == "Hi there!"
 
-    def test_complete_routes_to_gemini_for_gemini_model(self):
-        from src.planweaver.services.llm_gateway import LLMGateway
+def test_complete_gemini_json_mode_sets_vendor_config_and_repairs(gateway, fake_llm):
+    fake_llm.queue('```json\n{"key": "value"}\n```')
 
-        with patch("src.planweaver.services.llm_gateway.genai") as mock_genai:
-            mock_client = MagicMock()
-            mock_response = MagicMock()
-            mock_response.text = "gemini response"
-            mock_client.models.generate_content.return_value = mock_response
-            mock_genai.Client.return_value = mock_client
+    result = gateway.complete(
+        model="gemini-2.5-flash",
+        messages=MESSAGES,
+        json_mode=True,
+        max_tokens=512,
+    )
 
-            gateway = LLMGateway()
-            with patch.object(gateway, "_get_gemini_client", return_value=mock_client):
-                result = gateway.complete(
-                    model="gemini-2.5-flash",
-                    messages=[{"role": "user", "content": "hello"}],
-                )
+    assert json.loads(result["content"]) == {"key": "value"}
+    config = fake_llm.calls[-1]["config"]
+    assert config.response_mime_type == "application/json"
+    assert config.max_output_tokens == 512
 
-                assert result["content"] == "gemini response"
-                mock_client.models.generate_content.assert_called_once()
 
-    def test_complete_fallback_to_litellm_for_non_gemini(self):
-        from src.planweaver.services.llm_gateway import LLMGateway
+@pytest.mark.parametrize(
+    ("content", "schema", "expected"),
+    [
+        ('{"key": "value", "count": 2}', None, {"key": "value", "count": 2}),
+        ('```json\n{"key": "value"}\n```', None, {"key": "value"}),
+        (
+            '{"key": "value", "count": 2}',
+            _SampleSchema,
+            {"key": "value", "count": 2},
+        ),
+        ('{"key": "value"}', _SampleSchema, {"key": "value", "count": 0}),
+    ],
+    ids=["plain-json", "fenced-json", "schema-valid", "schema-defaults"],
+)
+def test_parse_json_response_parses_and_validates(gateway, content, schema, expected):
+    assert gateway.parse_json_response(content, schema=schema) == expected
 
-        mock_response = Mock()
-        mock_response.choices = [Mock()]
-        mock_response.choices[0].message.content = "litellm response"
-        mock_response.usage = Mock()
-        mock_response.usage.dict.return_value = {
-            "prompt_tokens": 10,
-            "completion_tokens": 5,
-        }
 
-        with patch("src.planweaver.services.llm_gateway.completion", return_value=mock_response) as mock_completion:
-            gateway = LLMGateway()
-            result = gateway.complete(
-                model="deepseek/deepseek-chat",
-                messages=[{"role": "user", "content": "hello"}],
-            )
+@pytest.mark.parametrize(
+    ("content", "schema"),
+    [
+        (None, None),
+        ('{"key": 123, "count": "many"}', _SampleSchema),
+        ('{"count": 2}', _SampleSchema),
+        ("not json", _SampleSchema),
+    ],
+    ids=["empty-response", "wrong-types", "missing-required-field", "unstructured"],
+)
+def test_parse_json_response_rejects_invalid_or_schema_violating_content(gateway, content, schema):
+    with pytest.raises((json.JSONDecodeError, ValueError)):
+        gateway.parse_json_response(content, schema=schema)
 
-            assert result["content"] == "litellm response"
-            mock_completion.assert_called_once()
 
-    def test_complete_gemini_with_json_mode(self):
-        from src.planweaver.services.llm_gateway import LLMGateway
+def test_stream_complete_assembles_vendor_chunks(monkeypatch):
+    def chunk(content):
+        return SimpleNamespace(choices=[SimpleNamespace(delta=SimpleNamespace(content=content))])
 
-        with patch("src.planweaver.services.llm_gateway.genai") as mock_genai:
-            mock_client = MagicMock()
-            mock_response = MagicMock()
-            mock_response.text = '{"key": "value"}'
-            mock_client.models.generate_content.return_value = mock_response
-            mock_genai.Client.return_value = mock_client
+    vendor_calls = []
 
-            gateway = LLMGateway()
-            with patch.object(gateway, "_get_gemini_client", return_value=mock_client):
-                result = gateway.complete(
-                    model="gemini-2.5-flash",
-                    messages=[{"role": "user", "content": "hello"}],
-                    json_mode=True,
-                )
+    def fake_completion(**kwargs):
+        vendor_calls.append(kwargs)
+        return iter([chunk("Hel"), chunk(None), chunk("lo "), chunk("world")])
 
-                assert result["content"] == '{"key": "value"}'
-                call_args = mock_client.models.generate_content.call_args
-                assert call_args.kwargs["config"].response_mime_type == "application/json"
+    monkeypatch.setattr(llm_gateway_module, "completion", fake_completion)
 
-    @pytest.mark.asyncio
-    async def test_acomplete_routes_to_gemini_for_gemini_model(self):
-        from src.planweaver.services.llm_gateway import LLMGateway
+    gateway = LLMGateway()
+    received = list(
+        gateway.stream_complete(
+            model="deepseek/deepseek-chat",
+            messages=[{"role": "user", "content": "hello"}],
+        )
+    )
 
-        with patch("src.planweaver.services.llm_gateway.genai") as mock_genai:
-            mock_client = MagicMock()
-            mock_response = MagicMock()
-            mock_response.text = "gemini async response"
-            mock_client.models.generate_content.return_value = mock_response
-            mock_genai.Client.return_value = mock_client
+    assert [item["content"] for item in received] == ["Hel", "lo ", "world"]
+    assert "".join(item["content"] for item in received) == "Hello world"
+    assert all(item["model"] == "deepseek/deepseek-chat" for item in received)
+    assert vendor_calls[0]["stream"] is True
+    assert vendor_calls[0]["model"] == "deepseek/deepseek-chat"
 
-            gateway = LLMGateway()
-            with patch.object(gateway, "_get_gemini_client", return_value=mock_client):
-                result = await gateway.acomplete(
-                    model="gemini-3-flash",
-                    messages=[{"role": "user", "content": "hello"}],
-                )
 
-                assert result["content"] == "gemini async response"
+def test_gemini_without_api_key_raises(fake_llm, monkeypatch):
+    monkeypatch.setenv("GOOGLE_API_KEY", "")
+    monkeypatch.setenv("GEMINI_API_KEY", "")
+    get_settings.cache_clear()
+    try:
+        gateway = LLMGateway()
+        with pytest.raises(ValueError, match="API_KEY"):
+            gateway.complete(model="gemini-2.5-flash", messages=MESSAGES)
+    finally:
+        get_settings.cache_clear()
+
+
+def test_get_available_models_falls_back_when_database_empty(gateway):
+    models = gateway.get_available_models()
+
+    assert models
+    assert len({model["id"] for model in models}) == len(models)
+    for model in models:
+        assert model["id"]
+        assert model["name"]
+        assert model["type"]
+        assert model["provider"]
+
+
+def test_get_available_models_prefers_database_rows(gateway):
+    session = get_session()
+    try:
+        session.add_all(
+            [
+                AvailableModel(
+                    model_id="vendor/alpha",
+                    name="Alpha",
+                    provider="acme",
+                    type="planner",
+                    is_free=True,
+                    pricing_info={"input_per_million": 1.0},
+                    context_length=32000,
+                    is_active=True,
+                ),
+                AvailableModel(
+                    model_id="vendor/beta",
+                    name="Beta",
+                    provider="acme",
+                    type="executor",
+                    is_free=False,
+                    pricing_info=None,
+                    context_length=64000,
+                    is_active=True,
+                ),
+                AvailableModel(
+                    model_id="vendor/retired",
+                    name="Retired",
+                    provider="acme",
+                    type="planner",
+                    is_free=True,
+                    is_active=False,
+                ),
+            ]
+        )
+        session.commit()
+    finally:
+        session.close()
+
+    models = gateway.get_available_models()
+
+    assert {model["id"] for model in models} == {"vendor/alpha", "vendor/beta"}
+    by_id = {model["id"]: model for model in models}
+    assert by_id["vendor/alpha"] == {
+        "id": "vendor/alpha",
+        "name": "Alpha",
+        "type": "planner",
+        "provider": "acme",
+        "is_free": True,
+        "pricing_info": {"input_per_million": 1.0},
+        "context_length": 32000,
+    }
+    assert by_id["vendor/beta"]["name"] == "Beta"
+    assert by_id["vendor/beta"]["is_free"] is False
+    assert by_id["vendor/beta"]["context_length"] == 64000

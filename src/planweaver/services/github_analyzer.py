@@ -10,7 +10,7 @@ from github import Github, GithubException
 class GitHubAnalyzer:
     """Analyze GitHub repositories for planning context"""
 
-    def __init__(self, github_token: str = None):
+    def __init__(self, github_token: str | None = None):
         self.github = Github(github_token) if github_token else Github()
         self._max_files = 20
         self._max_readme_chars = 1000

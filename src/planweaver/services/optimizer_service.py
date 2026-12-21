@@ -360,9 +360,23 @@ class OptimizerService:
         variants: List[Dict[str, Any]],
     ) -> Dict[str, Any]:
         """Get plan data for rating"""
-        # Check if it's the original proposal
-        if plan_id == original_proposal.get("id") or plan_id == original_proposal.get("proposal_id"):
-            return original_proposal
+        # Check if it's the original proposal / candidate
+        if plan_id in {
+            original_proposal.get("id"),
+            original_proposal.get("proposal_id"),
+            original_proposal.get("candidate_id"),
+        }:
+            return {
+                "id": plan_id,
+                "title": original_proposal.get("title", "Untitled plan"),
+                "description": (
+                    original_proposal.get("description")
+                    or original_proposal.get("summary")
+                    or original_proposal.get("title", "")
+                ),
+                "execution_graph": original_proposal.get("execution_graph", []),
+                "metadata": original_proposal.get("metadata", {}),
+            }
 
         # Check if it's a variant
         for variant in variants:

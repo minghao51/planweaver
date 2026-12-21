@@ -1,6 +1,6 @@
 import pytest
-from src.planweaver.session import SessionStateMachine, InvalidTransitionError
-from src.planweaver.models.session import SessionState, NegotiatorIntent
+from planweaver.session import SessionStateMachine, InvalidTransitionError
+from planweaver.models.session import SessionState, NegotiatorIntent
 
 
 class TestSessionStateMachine:

@@ -14,7 +14,7 @@ PREVIEW_CHARS = 1000
 class FileProcessorService:
     """Process uploaded files for context extraction"""
 
-    def __init__(self, max_size_mb: int = 10, allowed_types: list = None):
+    def __init__(self, max_size_mb: int = 10, allowed_types: list | None = None):
         self.max_size_mb = max_size_mb
         self.allowed_types = allowed_types or [
             ".pdf",

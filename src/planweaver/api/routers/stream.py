@@ -66,6 +66,8 @@ async def stream_execution(session_id: str, request: Request):
                             "step_failed",
                             {"step_id": step.step_id, "error": step.error},
                         )
+                    if plan.status.value == "FAILED":
+                        yield _sse_event("execution_failed", {"reason": "Execution failed"})
                     break
 
                 # Check if execution complete

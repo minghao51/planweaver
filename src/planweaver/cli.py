@@ -1,4 +1,5 @@
 import asyncio
+import os
 
 import click
 import uvicorn
@@ -56,10 +57,12 @@ def plan(intent: str, scenario: str, planner: str, executor: str):
             click.echo(f"   Cons: {', '.join(p['cons'][:2])}")
 
         if click.confirm("\nApprove this plan?"):
+            if not plan.execution_graph and plan.selected_candidate_id:
+                orchestrator.approve_candidate(plan, plan.selected_candidate_id)
             orchestrator.approve_plan(plan)
             click.echo("Plan approved!")
 
-            result = orchestrator.execute(plan)
+            result = asyncio.run(orchestrator.execute(plan))
             click.echo(f"\nExecution completed: {result.status.value}")
 
             if result.final_output:
@@ -88,14 +91,15 @@ def execute(session_id: str, executor: str):
         click.echo(f"Plan must be APPROVED first (current: {plan.status.value})")
         return
 
-    result = orchestrator.execute(plan)
+    result = asyncio.run(orchestrator.execute(plan))
     click.echo(f"Execution completed: {result.status.value}")
 
 
 @cli.command()
 def serve():
     """Start the PlanWeaver API server"""
-    uvicorn.run(app, host="0.0.0.0", port=8000)
+    host = os.environ.get("PLANWEAVER_HOST", "127.0.0.1")
+    uvicorn.run(app, host=host, port=8000)
 
 
 @cli.command()

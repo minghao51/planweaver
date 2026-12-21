@@ -80,13 +80,14 @@ async def upload_file_context(
             detail=f"Invalid file type '{file.content_type}'. Allowed types: {', '.join(sorted(ALLOWED_MIME_TYPES))}",
         )
 
+    filename = file.filename or "upload"
     try:
-        context = await context_service.add_file_context(file.filename, content)
+        context = await context_service.add_file_context(filename, content)
         orch.add_external_context(session_id, context)
         return {
             "context_id": context.id,
             "source_type": context.source_type,
-            "filename": file.filename,
+            "filename": filename,
             "status": "added",
         }
     except ValueError as exc:

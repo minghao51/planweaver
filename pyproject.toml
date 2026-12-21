@@ -65,12 +65,14 @@ addopts = [
     "--cov=src/planweaver",
     "--cov-branch",
     "--cov-report=term-missing:skip-covered",
+    "--cov-fail-under=80",
 ]
 asyncio_mode = "strict"
 markers = [
     "integration: exercises multiple services together (mocked LLM)",
     "llm_e2e: end-to-end tests with real LLM calls",
     "ui_e2e: UI-only end-to-end tests (Playwright)",
+    "e2e: exercises higher-level workflows",
 ]
 filterwarnings = [
     "ignore:Support for class-based `config` is deprecated:DeprecationWarning:pydantic",
@@ -106,3 +108,19 @@ line-length = 120
 
 [tool.ruff.lint]
 extend-ignore = ["E501"]
+
+[tool.pyright]
+include = ["src/planweaver"]
+exclude = ["**/__pycache__", ".venv", "**/node_modules"]
+pythonVersion = "3.13"
+typeCheckingMode = "basic"
+
+# SQLAlchemy 1.x-style Column() descriptors are typed as Column[...] on model
+# instances; static checkers cannot follow them through the ORM. mypy applies the
+# same per-module relaxation.
+[[tool.pyright.executionEnvironments]]
+root = "src/planweaver/db"
+reportGeneralTypeIssues = "none"
+reportAttributeAccessIssue = "none"
+reportArgumentType = "none"
+reportCallIssue = "none"

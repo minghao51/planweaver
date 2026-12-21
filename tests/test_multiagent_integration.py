@@ -6,8 +6,8 @@ Run with: pytest tests/test_multiagent_integration.py -m integration
 
 import pytest
 import inspect
-from src.planweaver.orchestrator import Orchestrator
-from src.planweaver.models.plan import PlanStatus
+from planweaver.orchestrator import Orchestrator
+from planweaver.models.plan import PlanStatus
 
 
 # Mark all tests in this module as llm_e2e (end-to-end with real LLM calls)

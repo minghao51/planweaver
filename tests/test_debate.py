@@ -2,9 +2,9 @@
 
 import pytest
 from unittest.mock import MagicMock, AsyncMock
-from src.planweaver.services.debate import DebateService
-from src.planweaver.models.coordination import DebateRound
-from src.planweaver.models.plan import Plan, ExecutionStep
+from planweaver.services.debate import DebateService
+from planweaver.models.coordination import DebateRound
+from planweaver.models.plan import Plan, ExecutionStep
 
 
 @pytest.fixture

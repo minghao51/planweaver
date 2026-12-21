@@ -725,7 +725,10 @@ class Orchestrator:
         return fallback
 
     def get_next_executable_step(self, plan: Plan) -> Optional[ExecutionStep]:
-        return self.router.get_executable_steps(plan)[0] if plan.execution_graph else None
+        if not plan.execution_graph:
+            return None
+        steps = self.router.get_executable_steps(plan)
+        return steps[0] if steps else None
 
     def register_manual_candidate(self, session_id: str, submission: ManualPlanSubmission) -> CandidatePlan:
         plan = self.plan_repository.get(session_id)

@@ -5,6 +5,7 @@ from fastapi import APIRouter, HTTPException, Request
 
 from ...db.database import get_session
 from ...db.models import UserRating
+from ...db.repositories import PlanRepository
 from ...models.plan import ManualPlanSubmission, NormalizedStep, PlanSourceType
 from ...services.optimizer_service import OptimizerService
 from ..dependencies import get_orchestrator
@@ -157,14 +158,7 @@ def save_user_rating(request: Request, body: UserRatingRequest):
     try:
         db = get_session()
 
-        session_id = body.plan_id[:36]
-        orch = get_orchestrator()
-        plan = orch.get_session(session_id)
-        if plan:
-            for candidate in plan.candidate_plans:
-                if candidate.candidate_id == body.plan_id:
-                    session_id = plan.session_id
-                    break
+        session_id = PlanRepository().session_id_for_candidate(body.plan_id) or body.plan_id[:36]
 
         user_rating = UserRating(
             id=str(uuid.uuid4()),
@@ -208,6 +202,12 @@ def get_optimization_state(request: Request, session_id: str):
 def submit_manual_plan(request: Request, body: ManualPlanRequest):
     """Normalize, evaluate, and rank a manually supplied plan."""
     try:
+        session_id = body.session_id
+        orch = None
+        if session_id is not None:
+            orch = get_orchestrator()
+            if orch.get_session(session_id) is None:
+                raise HTTPException(status_code=400, detail=f"Session {session_id} not found")
         optimizer = get_optimizer_service()
         result = optimizer.submit_manual_plan(
             ManualPlanSubmission(
@@ -227,10 +227,9 @@ def submit_manual_plan(request: Request, body: ManualPlanRequest):
             ),
             judge_models=body.judge_models or None,
         )
-        if body.session_id:
-            orch = get_orchestrator()
+        if orch is not None and session_id is not None:
             orch.register_manual_candidate(
-                body.session_id,
+                session_id,
                 ManualPlanSubmission(
                     session_id=body.session_id,
                     title=body.title,
@@ -250,6 +249,8 @@ def submit_manual_plan(request: Request, body: ManualPlanRequest):
         return result
     except HTTPException:
         raise
+    except ValueError as e:
+        raise HTTPException(status_code=400, detail=str(e))
     except Exception:
         logger.exception("Unexpected error submitting manual plan")
         raise HTTPException(status_code=500, detail="Failed to process manual plan.")

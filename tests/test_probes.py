@@ -1,6 +1,6 @@
 import pytest
 import os
-from src.planweaver.probes import (
+from planweaver.probes import (
     FileProbe,
     ApiProbe,
     ImportProbe,
@@ -286,6 +286,7 @@ class TestRunProbeFunction:
 
         assert result.success is False
         assert result.result is None
+        assert result.error is not None
         assert "Unknown precondition type" in result.error
 
 

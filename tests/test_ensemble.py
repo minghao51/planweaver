@@ -2,8 +2,8 @@
 
 import pytest
 from unittest.mock import MagicMock, AsyncMock, patch
-from src.planweaver.services.ensemble import EnsembleService
-from src.planweaver.models.plan import NormalizedPlan, ExecutionStep, PlanSourceType
+from planweaver.services.ensemble import EnsembleService
+from planweaver.models.plan import NormalizedPlan, ExecutionStep, PlanSourceType
 
 
 @pytest.fixture
@@ -183,7 +183,7 @@ class TestEnsembleServiceIntegration:
         ensemble_service.evaluator.evaluate_plan = MagicMock(return_value={})
 
         # Mock comparison
-        from src.planweaver.models.plan import RankedPlanResult, DisagreementLevel
+        from planweaver.models.plan import RankedPlanResult, DisagreementLevel
 
         ranked_result = RankedPlanResult(
             plan_id="test-plan-id",

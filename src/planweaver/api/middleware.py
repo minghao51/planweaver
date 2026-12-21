@@ -1,7 +1,6 @@
 from fastapi import Request
 from fastapi.responses import JSONResponse
 from slowapi import Limiter
-from slowapi.errors import RateLimitExceeded
 
 
 def get_identifier(request: Request) -> str:
@@ -23,13 +22,14 @@ def get_identifier(request: Request) -> str:
 limiter = Limiter(key_func=get_identifier)
 
 
-def rate_limit_exception_handler(request: Request, exc: RateLimitExceeded):
+def rate_limit_exception_handler(request: Request, exc: Exception):
     """Custom rate limit exceeded handler"""
+    retry_after = getattr(exc, "retry_after", None)
     return JSONResponse(
         status_code=429,
         content={
             "detail": "Rate limit exceeded. Please try again later.",
-            "retry_after": str(exc.retry_after),
+            "retry_after": str(retry_after),
         },
-        headers={"Retry-After": str(exc.retry_after)},
+        headers={"Retry-After": str(retry_after)},
     )
