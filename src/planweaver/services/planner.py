@@ -54,7 +54,12 @@ class Planner:
         self.llm = llm_gateway or LLMGateway()
         self.template_engine = template_engine or TemplateEngine()
 
-    def _analyze_proposals_lightweight(self, user_intent: str, proposals: List[dict]) -> Dict[str, dict]:
+    def _analyze_proposals_lightweight(
+        self,
+        user_intent: str,
+        proposals: List[dict],
+        model: str = "gemini-2.5-flash",
+    ) -> Dict[str, dict]:
         """Generate lightweight analysis for proposals without full execution graph."""
         if not proposals:
             return {}
@@ -75,7 +80,7 @@ For EACH proposal, provide analysis with:
 """
         try:
             response = self.llm.complete(
-                model="gemini-2.5-flash",
+                model=model,
                 messages=[{"role": "user", "content": prompt}],
                 response_format=ProposalAnalysis,
             )
@@ -316,7 +321,7 @@ Return a JSON array of steps. Each step should have:
 
         # Get analysis data again (cached internally by the method)
         raw_proposals = [p.model_dump() for p in proposals]
-        analysis = self._analyze_proposals_lightweight(user_intent, raw_proposals)
+        analysis = self._analyze_proposals_lightweight(user_intent, raw_proposals, model=model)
 
         # Convert to ProposalWithAnalysis
         proposals_with_analysis = []

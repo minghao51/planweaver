@@ -1,5 +1,5 @@
 from datetime import datetime, timedelta, timezone
-from typing import Optional
+from typing import Optional, cast
 
 from sqlalchemy import or_
 from sqlalchemy.exc import OperationalError
@@ -97,6 +97,23 @@ class PlanRepository:
                 if self._db_session is not db_session:
                     db_session.close()
 
+    def session_id_for_candidate(self, candidate_id: str) -> Optional[str]:
+        ensure_db_ready()
+        db_session = self._db_session or get_session()
+        try:
+            row = db_session.query(DBSession).filter_by(id=candidate_id).first()
+            if row:
+                return cast(str, row.id)
+            rows = db_session.query(DBSession).order_by(DBSession.created_at, DBSession.id).all()
+            for row in rows:
+                for candidate in row.candidate_plans or []:
+                    if candidate.get("candidate_id") == candidate_id:
+                        return cast(str, row.id)
+            return None
+        finally:
+            if self._db_session is not db_session:
+                db_session.close()
+
     def save(self, plan: Plan) -> None:
         for attempt in range(2):
             ensure_db_ready(force=attempt > 0)
@@ -142,7 +159,7 @@ class PlanRepository:
             "locked_constraints": locked_constraints,
             "open_questions": self._model_dump_list(plan.open_questions),
             "strawman_proposals": self._model_dump_list(plan.strawman_proposals),
-            "execution_graph": self._model_dump_list(plan.execution_graph),
+            "execution_graph": self._model_dump_list(plan.execution_graph, mode="json"),
             "external_contexts": self._model_dump_list(plan.external_contexts, mode="json"),
             "candidate_plans": self._model_dump_list(plan.candidate_plans, mode="json"),
             "candidate_revisions": self._model_dump_list(plan.candidate_revisions, mode="json"),

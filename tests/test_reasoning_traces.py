@@ -2,10 +2,10 @@ from unittest.mock import AsyncMock, Mock
 
 import pytest
 
-from src.planweaver.models.plan import ExecutionStep, Plan, PlanStatus
-from src.planweaver.observer import Observer
-from src.planweaver.services.planner import Planner
-from src.planweaver.services.router import ExecutionRouter
+from planweaver.models.plan import ExecutionStep, Plan, PlanStatus
+from planweaver.observer import Observer
+from planweaver.services.planner import Planner
+from planweaver.services.router import ExecutionRouter
 
 
 def test_analyze_intent_extracts_reasoning_summary_and_question_reasoning():
@@ -101,6 +101,7 @@ async def test_execute_plan_records_guided_correction_and_retry_success():
     result = await router.execute_plan(plan, context={})
 
     assert result.status == PlanStatus.COMPLETED
+    assert result.final_output is not None
     assert "retry succeeded" in result.final_output["step_1"]
 
 

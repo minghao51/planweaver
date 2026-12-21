@@ -2,8 +2,8 @@
 
 import pytest
 from unittest.mock import MagicMock, patch
-from src.planweaver.services.coordinator import Coordinator
-from src.planweaver.models.coordination import SubPlanFragment
+from planweaver.services.coordinator import Coordinator
+from planweaver.models.coordination import SubPlanFragment
 
 
 @pytest.fixture
@@ -132,7 +132,7 @@ class TestCoordinator:
         }
 
         # Mock planner to raise exception - patch at service level
-        with patch("src.planweaver.services.planner.Planner") as mock_planner_class:
+        with patch("planweaver.services.planner.Planner") as mock_planner_class:
             mock_planner = MagicMock()
             mock_planner.decompose_into_steps.side_effect = Exception("LLM error")
             mock_planner_class.return_value = mock_planner
@@ -158,7 +158,7 @@ class TestCoordinatorIntegration:
 
     def test_merge_fragments_preserves_metadata(self, mock_coordinator):
         """Test that merging preserves step metadata"""
-        from src.planweaver.models.plan import StepStatus
+        from planweaver.models.plan import StepStatus
 
         fragment = SubPlanFragment(
             fragment_id="f1",

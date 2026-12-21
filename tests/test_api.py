@@ -1,571 +1,514 @@
+"""Integration tests for session, metadata, and health API routes."""
+
+import json
+from types import SimpleNamespace
+from typing import Any
+
 import pytest
-from unittest.mock import AsyncMock, Mock, patch
-from fastapi.testclient import TestClient
+from starlette.requests import Request
 
-from src.planweaver.models.plan import ExecutionStep, Plan, PlanStatus
-from src.planweaver.models.session import NegotiatorIntent, NegotiatorOutput, SessionState
-from src.planweaver.api.routers.sessions import _session_transition_event
+from planweaver.api.dependencies import get_orchestrator
+from planweaver.api.middleware import rate_limit_exception_handler
+from planweaver.db.database import get_session as get_db_session
+from planweaver.db.models import AvailableModel
+from planweaver.models.plan import (
+    CandidatePlan,
+    CandidatePlanStatus,
+    ExecutionStep,
+    Plan,
+    PlanSourceType,
+    PlanStatus,
+)
+
+pytestmark = pytest.mark.integration
+
+PLANNER_ANALYSIS_WITH_QUESTION = (
+    '{"identified_constraints": [], '
+    '"missing_information": ["What tech stack should the app use?"], '
+    '"suggested_approach": "Outline the app architecture", '
+    '"estimated_complexity": "medium"}'
+)
+PLANNER_ANALYSIS_WITHOUT_QUESTIONS = (
+    '{"identified_constraints": [], '
+    '"missing_information": [], '
+    '"suggested_approach": "Deliver in phases", '
+    '"estimated_complexity": "medium"}'
+)
+CANDIDATE_STEPS = [
+    {
+        "step_id": 1,
+        "task": "Audit the current database",
+        "prompt_template_id": "default",
+        "assigned_model": "executor-model",
+        "dependencies": [],
+    },
+    {
+        "step_id": 2,
+        "task": "Cut over production traffic",
+        "prompt_template_id": "default",
+        "assigned_model": "executor-model",
+        "dependencies": [1],
+    },
+]
+EXPECTED_SCENARIOS = {
+    "Blog Post Generation",
+    "Code Refactoring",
+    "Data Analysis Report",
+    "Market Competitor Analysis",
+}
 
 
-class TestAPI:
-    @pytest.fixture
-    def mock_orchestrator(self):
-        with patch("src.planweaver.api.routers.sessions.get_orchestrator") as mock_get:
-            orchestrator = Mock()
-            plan_mock = Mock(
-                session_id="test-123",
-                status=Mock(value="brainstorming"),
-                open_questions=[],
-                selected_candidate_id=None,
-                approved_candidate_id=None,
-                metadata={},
-            )
-            orchestrator.start_session_async = AsyncMock(return_value=plan_mock)
-            orchestrator.start_session = Mock(return_value=plan_mock)
-            orchestrator.get_session = Mock(
-                return_value=Mock(
-                    session_id="test-123",
-                    status=Mock(value="brainstorming"),
-                    user_intent="test intent",
-                    locked_constraints={},
-                    open_questions=[],
-                    strawman_proposals=[],
-                    execution_graph=[],
-                    external_contexts=[],
-                    context_suggestions=[],
-                    candidate_plans=[],
-                    candidate_revisions=[],
-                    planning_outcomes=[],
-                    selected_candidate_id=None,
-                    approved_candidate_id=None,
-                    metadata={},
-                    final_output=None,
-                )
-            )
-            mock_get.return_value = orchestrator
-            yield orchestrator
+def _prompt_text(call: dict) -> str:
+    if call.get("messages"):
+        return "\n".join(str(message.get("content", "")) for message in call["messages"])
+    chunks = []
+    for message in call.get("contents") or []:
+        for part in message.get("parts", []):
+            chunks.append(part.get("text", ""))
+    return "\n".join(chunks)
 
-    @pytest.fixture
-    def client(self, mock_orchestrator):
-        with patch(
-            "src.planweaver.api.routers.sessions.get_orchestrator",
-            return_value=mock_orchestrator,
-        ):
-            with patch("src.planweaver.api.main.init_db"):
-                from src.planweaver.api.main import app
 
-                return TestClient(app)
-
-    def test_create_session_requires_user_intent(self):
-        with patch("src.planweaver.api.routers.sessions.get_orchestrator") as mock_get:
-            mock_orch = Mock()
-            mock_get.return_value = mock_orch
-
-            from src.planweaver.api.main import app
-
-            client = TestClient(app)
-
-            response = client.post("/api/v1/sessions", json={})
-            assert response.status_code == 422
-
-    def test_create_session_returns_session_id(self, mock_orchestrator):
-        from src.planweaver.api.main import app
-
-        client = TestClient(app)
-
-        with patch(
-            "src.planweaver.api.routers.sessions.get_orchestrator",
-            return_value=mock_orchestrator,
-        ):
-            response = client.post("/api/v1/sessions", json={"user_intent": "Create a web app"})
-
-            assert response.status_code == 200
-            assert "session_id" in response.json()
-
-    def test_create_session_uses_async_path(self):
-        from src.planweaver.api.main import app
-
-        client = TestClient(app)
-        sync_plan = Mock(
-            session_id="test-123",
-            status=Mock(value="brainstorming"),
-            open_questions=[],
-            selected_candidate_id=None,
-            approved_candidate_id=None,
-            metadata={},
-        )
-
-        with patch("src.planweaver.api.routers.sessions.get_orchestrator") as mock_get:
-            mock_orch = Mock()
-            mock_orch.start_session_async = AsyncMock(return_value=sync_plan)
-            mock_get.return_value = mock_orch
-
-            response = client.post("/api/v1/sessions", json={"user_intent": "Create a web app"})
-
-            assert response.status_code == 200
-            assert response.json()["session_id"] == "test-123"
-            mock_orch.start_session_async.assert_called_once()
-
-    def test_get_session_not_found(self):
-        with patch("src.planweaver.api.routers.sessions.get_orchestrator") as mock_get:
-            mock_orch = Mock()
-            mock_orch.get_session.return_value = None
-            mock_get.return_value = mock_orch
-
-            from src.planweaver.api.main import app
-
-            client = TestClient(app)
-
-            response = client.get("/api/v1/sessions/nonexistent")
-            assert response.status_code == 404
-
-    def test_list_models_returns_models(self, mock_orchestrator):
-        from src.planweaver.api.main import app
-
-        client = TestClient(app)
-
-        mock_orchestrator.llm.get_available_models.return_value = [
-            {"id": "gemini-3-pro-preview", "name": "Gemini 3 Pro", "type": "planner"}
-        ]
-
-        with patch(
-            "src.planweaver.api.routers.metadata.get_orchestrator",
-            return_value=mock_orchestrator,
-        ):
-            response = client.get("/api/v1/models")
-
-            assert response.status_code == 200
-            assert "models" in response.json()
-            models = response.json()["models"]
-            assert any("gemini" in m["id"].lower() for m in models)
-
-    def test_list_scenarios_returns_scenarios(self, mock_orchestrator):
-        from src.planweaver.api.main import app
-
-        client = TestClient(app)
-
-        mock_orchestrator.template_engine.list_scenarios.return_value = [
-            {"name": "test_scenario", "description": "A test"}
-        ]
-
-        with patch(
-            "src.planweaver.api.routers.metadata.get_orchestrator",
-            return_value=mock_orchestrator,
-        ):
-            response = client.get("/api/v1/scenarios")
-
-            assert response.status_code == 200
-            assert "scenarios" in response.json()
-
-    def test_list_sessions_returns_history(self):
-        from src.planweaver.api.main import app
-
-        client = TestClient(app)
-
-        sessions = {
-            "sessions": [
-                {
-                    "session_id": "proj_abc123",
-                    "status": "COMPLETED",
-                    "user_intent": "Refactor CLI into API",
-                    "scenario_name": None,
-                    "created_at": "2026-02-25T10:00:00+00:00",
-                    "updated_at": "2026-02-25T10:05:00+00:00",
-                }
-            ],
-            "total": 1,
-            "limit": 50,
-            "offset": 0,
+def _negotiator_output(
+    intent: str,
+    *,
+    response_message: str,
+    state_transition: str | None = None,
+) -> str:
+    return json.dumps(
+        {
+            "intent": intent,
+            "response_message": response_message,
+            "mutations": [],
+            "state_transition": state_transition,
+            "clarification_questions": [],
+            "confidence": 0.9,
         }
-
-        with patch("src.planweaver.api.routers.sessions.get_orchestrator") as mock_get:
-            mock_orch = Mock()
-            mock_orch.list_sessions.return_value = sessions
-            mock_get.return_value = mock_orch
-
-            response = client.get("/api/v1/sessions")
-
-            assert response.status_code == 200
-            payload = response.json()
-            assert "sessions" in payload
-            assert payload["sessions"][0]["session_id"] == "proj_abc123"
-            assert payload["total"] == 1
-            assert payload["offset"] == 0
+    )
 
 
-class TestAPIValidation:
-    def test_sessions_endpoint_requires_user_intent(self):
-        from src.planweaver.api.main import app
+def _negotiator_responder(*outputs: str):
+    responses = iter(outputs)
 
-        client = TestClient(app)
+    def responder(call: dict) -> str:
+        prompt = _prompt_text(call)
+        assert "You are a planning assistant called the Negotiator" in prompt
+        return next(responses)
 
-        response = client.post("/api/v1/sessions", json={})
-        assert response.status_code == 422
+    return responder
 
-    def test_execute_requires_approved_plan(self):
-        with patch("src.planweaver.api.dependencies.get_orchestrator") as mock_get:
-            from src.planweaver.models.plan import PlanStatus
 
-            mock_orch = Mock()
-            mock_plan = Mock()
-            mock_plan.status = PlanStatus.BRAINSTORMING
-            mock_orch.get_session.return_value = mock_plan
-            mock_get.return_value = mock_orch
+def _single_step(task: str = "Run the rollout", assigned_model: str = "test-model") -> ExecutionStep:
+    return ExecutionStep(
+        step_id=1,
+        task=task,
+        prompt_template_id="default",
+        assigned_model=assigned_model,
+    )
 
-            from src.planweaver.api.main import app
 
-            client = TestClient(app)
+@pytest.fixture
+def two_seeded_sessions(client, fake_llm):
+    fake_llm.queue(PLANNER_ANALYSIS_WITH_QUESTION)
+    first = client.post("/api/v1/sessions", json={"user_intent": "Create a web app"})
+    assert first.status_code == 200
+    first_id = first.json()["session_id"]
 
-            response = client.post("/api/v1/sessions/test-123/execute", json={})
-            assert response.status_code == 400
+    fake_llm.queue(PLANNER_ANALYSIS_WITH_QUESTION)
+    second = client.post("/api/v1/sessions", json={"user_intent": "Plan a mobile game"})
+    assert second.status_code == 200
+    second_id = second.json()["session_id"]
 
-    def test_approve_returns_validation_errors_as_400(self):
-        with patch("src.planweaver.api.routers.sessions.plan_or_404") as mock_get_plan:
-            mock_orch = Mock()
-            mock_plan = Mock()
-            mock_plan.execution_graph = [Mock()]
-            mock_orch.approve_plan.side_effect = ValueError("critic blocked approval")
-            mock_get_plan.return_value = (mock_orch, mock_plan)
+    orch = get_orchestrator()
+    plan = orch.get_session(second_id)
+    assert plan is not None
+    orch.approve_candidate(plan, plan.candidate_plans[0].candidate_id)
 
-            from src.planweaver.api.main import app
+    return first_id, second_id
 
-            client = TestClient(app)
 
-            response = client.post("/api/v1/sessions/test-123/approve")
-            assert response.status_code == 400
-            assert response.json()["detail"] == "critic blocked approval"
+@pytest.mark.parametrize("payload", [{}, {"user_intent": ""}])
+def test_create_session_requires_user_intent(client, payload):
+    response = client.post("/api/v1/sessions", json=payload)
 
-    def test_optimizer_accepts_short_proposal_ids(self):
-        from src.planweaver.api.main import app
+    assert response.status_code == 422
 
-        client = TestClient(app)
 
-        with patch("src.planweaver.api.routers.optimizer.get_session") as mock_get_db:
-            mock_db = Mock()
-            mock_get_db.return_value = mock_db
+def test_create_session_then_get_session_round_trip(client, fake_llm):
+    fake_llm.queue(PLANNER_ANALYSIS_WITH_QUESTION)
 
-            with patch("src.planweaver.api.routers.optimizer.OptimizerService") as mock_service_cls:
-                mock_service = Mock()
-                mock_service.optimize_plan.return_value = {
-                    "status": "completed",
-                    "variants": [],
-                    "ratings": {},
-                }
-                mock_service_cls.return_value = mock_service
+    response = client.post("/api/v1/sessions", json={"user_intent": "Create a web app"})
 
-                response = client.post(
-                    "/api/v1/optimizer/optimize",
-                    json={"selected_proposal_id": "1"},
-                )
+    assert response.status_code == 200
+    created = response.json()
+    session_id = created["session_id"]
+    assert isinstance(session_id, str) and session_id
+    assert created["status"] == "BRAINSTORMING"
+    assert [q["question"] for q in created["open_questions"]] == ["What tech stack should the app use?"]
 
-                assert response.status_code == 200
+    fetched = client.get(f"/api/v1/sessions/{session_id}")
+    assert fetched.status_code == 200
+    detail = fetched.json()
+    assert detail["session_id"] == session_id
+    assert detail["user_intent"] == "Create a web app"
+    assert detail["status"] == "BRAINSTORMING"
+    assert [q["question"] for q in detail["open_questions"]] == ["What tech stack should the app use?"]
+    assert detail["external_contexts"] == []
+    assert detail["execution_graph"] == []
 
-    def test_done_transition_prefers_execution_complete_over_cancel(self):
-        event = _session_transition_event(
-            SessionState.EXECUTING,
-            SessionState.DONE,
-            NegotiatorIntent.APPROVE,
-        )
 
-        assert event == "execution_complete"
+def test_get_session_unknown_id_returns_404(client):
+    response = client.get("/api/v1/sessions/does-not-exist")
 
-    def test_manual_plan_endpoint_returns_normalized_plan(self):
-        from src.planweaver.api.main import app
+    assert response.status_code == 404
+    assert response.json()["detail"] == "Session not found"
 
-        client = TestClient(app)
 
-        mocked_response = {
-            "normalized_plan": {
-                "id": "plan-manual-1",
-                "session_id": None,
-                "source_type": "manual",
-                "source_model": "human",
-                "planning_style": "manual",
-                "title": "Manual migration plan",
-                "summary": "Move the service safely",
-                "assumptions": [],
-                "constraints": [],
-                "success_criteria": [],
-                "risks": [],
-                "fallbacks": [],
-                "estimated_time_minutes": None,
-                "estimated_cost_usd": None,
-                "steps": [
-                    {
-                        "step_id": "step-1",
-                        "description": "Audit the current schema",
-                        "dependencies": [],
-                        "validation": [],
-                        "tools": [],
-                        "owner_model": None,
-                        "estimated_time_minutes": None,
-                    }
-                ],
-                "metadata": {},
-                "normalization_warnings": ["Missing explicit success criteria."],
-            },
-            "evaluations": {
-                "judge-a": {
-                    "plan_id": "plan-manual-1",
-                    "judge_model": "judge-a",
-                    "rubric_scores": {"completeness": 7.0},
-                    "overall_score": 7.0,
-                    "strengths": [],
-                    "weaknesses": [],
-                    "blocking_issues": [],
-                    "confidence": 0.7,
-                    "verdict": "acceptable",
-                }
-            },
-            "ranking": [
-                {
-                    "plan_id": "plan-manual-1",
-                    "final_score": 7.0,
-                    "rank": 1,
-                    "confidence": 0.7,
-                    "disagreement_level": "low",
-                    "recommendation_reason": "Recommended because it shows balanced rubric performance.",
-                }
-            ],
-        }
+def test_list_sessions_returns_history_with_pagination(client, two_seeded_sessions):
+    first_id, second_id = two_seeded_sessions
 
-        with patch("src.planweaver.api.routers.optimizer.get_optimizer_service") as mock_get_service:
-            mock_service = Mock()
-            mock_service.submit_manual_plan.return_value = mocked_response
-            mock_get_service.return_value = mock_service
+    response = client.get("/api/v1/sessions")
+    assert response.status_code == 200
+    payload = response.json()
+    assert payload["total"] == 2
+    assert payload["limit"] == 50
+    assert payload["offset"] == 0
+    sessions = {item["session_id"]: item for item in payload["sessions"]}
+    assert set(sessions) == {first_id, second_id}
+    assert sessions[first_id]["user_intent"] == "Create a web app"
+    assert sessions[first_id]["status"] == "BRAINSTORMING"
+    assert sessions[first_id]["scenario_name"] == "default"
+    assert sessions[second_id]["user_intent"] == "Plan a mobile game"
+    assert sessions[second_id]["status"] == "AWAITING_APPROVAL"
 
-            response = client.post(
-                "/api/v1/optimizer/manual",
-                json={
-                    "title": "Manual migration plan",
-                    "plan_text": "Audit the current schema",
-                },
-            )
+    page = client.get("/api/v1/sessions", params={"limit": 1, "offset": 0})
+    assert page.status_code == 200
+    page_payload = page.json()
+    assert page_payload["total"] == 2
+    assert page_payload["limit"] == 1
+    assert page_payload["offset"] == 0
+    assert len(page_payload["sessions"]) == 1
 
-        assert response.status_code == 200
 
-    def test_message_endpoint_handles_brainstorming_plan_status(self):
-        from src.planweaver.api.main import app
+def test_list_sessions_query_filters_matching_intent(client, two_seeded_sessions):
+    first_id, second_id = two_seeded_sessions
 
-        client = TestClient(app)
-        plan = Plan(session_id="test-123", user_intent="Refine the rollout", status=PlanStatus.BRAINSTORMING)
-        orchestrator = Mock()
-        orchestrator.plan_repository.save = Mock()
+    response = client.get("/api/v1/sessions", params={"q": "web"})
+    assert response.status_code == 200
+    payload = response.json()
+    assert payload["total"] == 1
+    assert [session["session_id"] for session in payload["sessions"]] == [first_id]
 
-        with patch("src.planweaver.api.routers.sessions.plan_or_404", return_value=(orchestrator, plan)):
-            with patch("src.planweaver.api.routers.sessions._get_message_history", return_value=[]):
-                with patch("src.planweaver.api.routers.sessions._save_session_message"):
-                    with patch("src.planweaver.api.routers.sessions.Negotiator") as mock_negotiator_cls:
-                        mock_negotiator = Mock()
-                        mock_negotiator.process = AsyncMock(
-                            return_value=NegotiatorOutput(
-                                intent=NegotiatorIntent.ASK_QUESTION,
-                                response_message="What tradeoffs matter most?",
-                                mutations=[],
-                                state_transition=None,
-                            )
-                        )
-                        mock_negotiator_cls.return_value = mock_negotiator
+    response = client.get("/api/v1/sessions", params={"q": "MOBILE"})
+    assert response.status_code == 200
+    payload = response.json()
+    assert payload["total"] == 1
+    assert [session["session_id"] for session in payload["sessions"]] == [second_id]
 
-                        response = client.post(
-                            "/api/v1/sessions/test-123/message",
-                            json={"content": "What should we optimize for?"},
-                        )
 
-        assert response.status_code == 200
-        payload = response.json()
-        assert payload["state"] == SessionState.PLANNING.value
-        assert payload["session"]["status"] == PlanStatus.BRAINSTORMING.value
+@pytest.mark.parametrize("params", [{"limit": 0}, {"offset": -1}])
+def test_list_sessions_rejects_invalid_pagination(client, params):
+    response = client.get("/api/v1/sessions", params=params)
 
-    def test_message_endpoint_preserves_valid_plan_status_for_done_transition(self):
-        from src.planweaver.api.main import app
+    assert response.status_code == 422
 
-        client = TestClient(app)
-        plan = Plan(session_id="test-123", user_intent="Refine the rollout", status=PlanStatus.AWAITING_APPROVAL)
-        orchestrator = Mock()
-        orchestrator.plan_repository.save = Mock()
 
-        with patch("src.planweaver.api.routers.sessions.plan_or_404", return_value=(orchestrator, plan)):
-            with patch("src.planweaver.api.routers.sessions._get_message_history", return_value=[]):
-                with patch("src.planweaver.api.routers.sessions._save_session_message"):
-                    with patch("src.planweaver.api.routers.sessions.Negotiator") as mock_negotiator_cls:
-                        mock_negotiator = Mock()
-                        mock_negotiator.process = AsyncMock(
-                            return_value=NegotiatorOutput(
-                                intent=NegotiatorIntent.REJECT,
-                                response_message="Stopping here.",
-                                mutations=[],
-                                state_transition=SessionState.DONE,
-                            )
-                        )
-                        mock_negotiator_cls.return_value = mock_negotiator
-
-                        response = client.post(
-                            "/api/v1/sessions/test-123/message",
-                            json={"content": "Cancel this"},
-                        )
-
-        assert response.status_code == 200
-        payload = response.json()
-        assert payload["state"] == SessionState.DONE.value
-        assert payload["session"]["status"] == PlanStatus.AWAITING_APPROVAL.value
-
-    def test_message_endpoint_persists_convergence_across_requests(self):
-        from src.planweaver.api.main import app
-
-        client = TestClient(app)
-        plan = Plan(
-            session_id="test-123",
-            user_intent="Refine the rollout",
-            status=PlanStatus.AWAITING_APPROVAL,
-            execution_graph=[
-                ExecutionStep(
-                    step_id=1,
-                    task="Draft the rollout checklist",
-                    prompt_template_id="default",
-                    assigned_model="test-model",
-                )
-            ],
-        )
-        orchestrator = Mock()
-        orchestrator.plan_repository.save = Mock()
-
-        with patch("src.planweaver.api.routers.sessions.plan_or_404", return_value=(orchestrator, plan)):
-            with patch("src.planweaver.api.routers.sessions._get_message_history", return_value=[]):
-                with patch("src.planweaver.api.routers.sessions._save_session_message"):
-                    with patch("src.planweaver.api.routers.sessions.Negotiator") as mock_negotiator_cls:
-                        mock_negotiator = Mock()
-                        mock_negotiator.process = AsyncMock(
-                            side_effect=[
-                                NegotiatorOutput(
-                                    intent=NegotiatorIntent.STATUS_QUERY,
-                                    response_message="Still waiting for approval.",
-                                    mutations=[],
-                                    state_transition=None,
-                                ),
-                                NegotiatorOutput(
-                                    intent=NegotiatorIntent.STATUS_QUERY,
-                                    response_message="Still waiting for approval.",
-                                    mutations=[],
-                                    state_transition=None,
-                                ),
-                            ]
-                        )
-                        mock_negotiator_cls.return_value = mock_negotiator
-
-                        first = client.post(
-                            "/api/v1/sessions/test-123/message",
-                            json={"content": "Status?"},
-                        )
-                        second = client.post(
-                            "/api/v1/sessions/test-123/message",
-                            json={"content": "Status now?"},
-                        )
-
-        assert first.status_code == 200
-        assert second.status_code == 200
-        assert first.json()["convergence_status"]["rounds_without_change"] == 1
-        assert second.json()["convergence_status"]["rounds_without_change"] == 2
-
-    def test_compare_endpoint_returns_pairwise_comparisons(self):
-        from src.planweaver.api.main import app
-
-        client = TestClient(app)
-
-        mocked_response = {
-            "normalized_plans": [
-                {
-                    "id": "plan-a",
-                    "session_id": None,
-                    "source_type": "llm_generated",
-                    "source_model": "planner-a",
-                    "planning_style": "baseline",
-                    "title": "Plan A",
-                    "summary": "Safer rollout",
-                    "assumptions": [],
-                    "constraints": [],
-                    "success_criteria": ["No regressions"],
-                    "risks": [],
-                    "fallbacks": [],
-                    "estimated_time_minutes": 10,
-                    "estimated_cost_usd": "0.10",
-                    "steps": [],
-                    "metadata": {},
-                    "normalization_warnings": [],
-                },
-                {
-                    "id": "plan-b",
-                    "session_id": None,
-                    "source_type": "llm_generated",
-                    "source_model": "planner-b",
-                    "planning_style": "baseline",
-                    "title": "Plan B",
-                    "summary": "Faster rollout",
-                    "assumptions": [],
-                    "constraints": [],
-                    "success_criteria": ["Ship quickly"],
-                    "risks": [],
-                    "fallbacks": [],
-                    "estimated_time_minutes": 8,
-                    "estimated_cost_usd": "0.05",
-                    "steps": [],
-                    "metadata": {},
-                    "normalization_warnings": [],
-                },
-            ],
-            "evaluations": {},
-            "comparisons": [
-                {
-                    "left_plan_id": "plan-a",
-                    "right_plan_id": "plan-b",
-                    "judge_model": "aggregate",
-                    "winner_plan_id": "plan-a",
-                    "margin": "moderate",
-                    "rationale": "Plan A is preferred.",
-                    "preference_factors": ["verification_quality"],
-                }
-            ],
-            "ranking": [
-                {
-                    "plan_id": "plan-a",
-                    "final_score": 8.1,
-                    "rank": 1,
-                    "confidence": 0.78,
-                    "disagreement_level": "low",
-                    "recommendation_reason": "Recommended because it shows verification quality.",
-                }
-            ],
-        }
-
-        with patch("src.planweaver.api.routers.optimizer.get_optimizer_service") as mock_get_service:
-            mock_service = Mock()
-            mock_service.normalize_plan_payload.side_effect = [
-                Mock(
-                    model_dump=Mock(return_value=mocked_response["normalized_plans"][0]),
-                    id="plan-a",
+def test_list_models_returns_only_active_db_models(client):
+    db = get_db_session()
+    try:
+        db.add_all(
+            [
+                AvailableModel(
+                    model_id="active-planner",
+                    name="Active Planner",
+                    provider="provider-one",
+                    type="planner",
+                    is_active=True,
                 ),
-                Mock(
-                    model_dump=Mock(return_value=mocked_response["normalized_plans"][1]),
-                    id="plan-b",
+                AvailableModel(
+                    model_id="active-executor",
+                    name="Active Executor",
+                    provider="provider-two",
+                    type="executor",
+                    is_active=True,
+                ),
+                AvailableModel(
+                    model_id="inactive-model",
+                    name="Inactive Model",
+                    provider="provider-three",
+                    type="both",
+                    is_active=False,
                 ),
             ]
-            mock_service.evaluate_normalized_plans.return_value = {}
-            mock_service.compare_plans.return_value = [
-                Mock(model_dump=Mock(return_value=mocked_response["comparisons"][0]))
-            ]
-            mock_service.rank_plans.return_value = [Mock(model_dump=Mock(return_value=mocked_response["ranking"][0]))]
-            mock_get_service.return_value = mock_service
+        )
+        db.commit()
+    finally:
+        db.close()
 
-            response = client.post(
-                "/api/v1/optimizer/compare",
-                json={
-                    "plans": [
-                        {"title": "Plan A", "description": "Safer rollout"},
-                        {"title": "Plan B", "description": "Faster rollout"},
-                    ]
-                },
-            )
+    response = client.get("/api/v1/models")
 
-        assert response.status_code == 200
-        payload = response.json()
-        assert payload["comparisons"][0]["winner_plan_id"] == "plan-a"
+    assert response.status_code == 200
+    models = response.json()["models"]
+    assert {model["id"] for model in models} == {"active-planner", "active-executor"}
+    by_id = {model["id"]: model for model in models}
+    assert by_id["active-planner"]["name"] == "Active Planner"
+    assert by_id["active-planner"]["type"] == "planner"
+    assert by_id["active-planner"]["provider"] == "provider-one"
+    assert by_id["active-executor"]["name"] == "Active Executor"
+    assert by_id["active-executor"]["type"] == "executor"
+    assert by_id["active-executor"]["provider"] == "provider-two"
+
+
+def test_list_scenarios_returns_shipped_scenarios(client):
+    response = client.get("/api/v1/scenarios")
+
+    assert response.status_code == 200
+    scenarios = response.json()["scenarios"]
+    assert len(scenarios) == 4
+    assert set(scenarios) == EXPECTED_SCENARIOS
+
+
+def test_approve_and_execute_guards_reject_unready_session(client, fake_llm):
+    fake_llm.queue(PLANNER_ANALYSIS_WITH_QUESTION)
+    created = client.post("/api/v1/sessions", json={"user_intent": "Create a web app"})
+    assert created.status_code == 200
+    session_id = created.json()["session_id"]
+
+    approve = client.post(f"/api/v1/sessions/{session_id}/approve")
+    assert approve.status_code == 400
+    assert "No execution steps to approve" in approve.json()["detail"]
+
+    execute = client.post(f"/api/v1/sessions/{session_id}/execute")
+    assert execute.status_code == 400
+    assert execute.json()["detail"] == "Plan must be approved before execution"
+
+    fetched = client.get(f"/api/v1/sessions/{session_id}")
+    assert fetched.status_code == 200
+    assert fetched.json()["status"] == "BRAINSTORMING"
+
+
+def test_approve_returns_validation_errors_as_400(client, plan_repository):
+    plan = Plan(
+        user_intent="Approve a rejected candidate",
+        status=PlanStatus.AWAITING_APPROVAL,
+        execution_graph=[_single_step("Kept execution graph")],
+    )
+    candidate = CandidatePlan(
+        session_id=plan.session_id,
+        title="Empty candidate",
+        summary="No executable steps",
+        source_type=PlanSourceType.LLM_GENERATED,
+        source_model="test-model",
+        status=CandidatePlanStatus.SELECTED,
+        execution_graph=[],
+    )
+    plan.candidate_plans.append(candidate)
+    plan.selected_candidate_id = candidate.candidate_id
+    plan_repository.save(plan)
+
+    response = client.post(f"/api/v1/sessions/{plan.session_id}/approve")
+
+    assert response.status_code == 400
+    detail = response.json()["detail"]
+    assert candidate.candidate_id in detail
+    assert "critical issues" in detail
+
+
+def test_done_transition_prefers_execution_complete_over_cancel(client, fake_llm, plan_repository):
+    plan = Plan(
+        user_intent="Finish the rollout",
+        status=PlanStatus.EXECUTING,
+        execution_graph=[_single_step()],
+    )
+    plan_repository.save(plan)
+    fake_llm.responder = _negotiator_responder(
+        _negotiator_output(
+            "approve",
+            response_message="Execution is complete.",
+            state_transition="done",
+        )
+    )
+
+    response = client.post(
+        f"/api/v1/sessions/{plan.session_id}/message",
+        json={"content": "Approve the completed run"},
+    )
+
+    assert response.status_code == 200
+    payload = response.json()
+    assert payload["intent"] == "approve"
+    assert payload["state_transition"] == "done"
+    assert payload["state"] == "done"
+    assert payload["session"]["status"] == "EXECUTING"
+
+
+def test_message_endpoint_handles_brainstorming_plan_status(client, fake_llm, plan_repository):
+    plan = Plan(
+        user_intent="Refine the rollout",
+        status=PlanStatus.BRAINSTORMING,
+    )
+    plan_repository.save(plan)
+    fake_llm.responder = _negotiator_responder(
+        _negotiator_output(
+            "ask_question",
+            response_message="What tradeoffs matter most?",
+        )
+    )
+
+    response = client.post(
+        f"/api/v1/sessions/{plan.session_id}/message",
+        json={"content": "What should we optimize for?"},
+    )
+
+    assert response.status_code == 200
+    payload = response.json()
+    assert payload["intent"] == "ask_question"
+    assert payload["state"] == "planning"
+    assert payload["session"]["status"] == "BRAINSTORMING"
+
+
+def test_message_endpoint_preserves_valid_plan_status_for_done_transition(client, fake_llm, plan_repository):
+    plan = Plan(
+        user_intent="Refine the rollout",
+        status=PlanStatus.AWAITING_APPROVAL,
+    )
+    plan_repository.save(plan)
+    fake_llm.responder = _negotiator_responder(
+        _negotiator_output(
+            "reject",
+            response_message="Stopping here.",
+            state_transition="done",
+        )
+    )
+
+    response = client.post(
+        f"/api/v1/sessions/{plan.session_id}/message",
+        json={"content": "Cancel this"},
+    )
+
+    assert response.status_code == 200
+    payload = response.json()
+    assert payload["intent"] == "reject"
+    assert payload["state_transition"] == "done"
+    assert payload["state"] == "done"
+    assert payload["session"]["status"] == "AWAITING_APPROVAL"
+
+
+def test_message_endpoint_persists_convergence_across_requests(client, fake_llm, plan_repository):
+    plan = Plan(
+        user_intent="Refine the rollout",
+        status=PlanStatus.AWAITING_APPROVAL,
+        execution_graph=[_single_step("Draft the rollout checklist")],
+    )
+    plan_repository.save(plan)
+    status_output = _negotiator_output(
+        "status_query",
+        response_message="Still waiting for approval.",
+    )
+    fake_llm.responder = _negotiator_responder(status_output, status_output)
+
+    first = client.post(
+        f"/api/v1/sessions/{plan.session_id}/message",
+        json={"content": "Status?"},
+    )
+    second = client.post(
+        f"/api/v1/sessions/{plan.session_id}/message",
+        json={"content": "Status now?"},
+    )
+
+    assert first.status_code == 200
+    assert second.status_code == 200
+    assert first.json()["convergence_status"]["rounds_without_change"] == 1
+    assert second.json()["convergence_status"]["rounds_without_change"] == 2
+
+
+def test_candidate_routes_approve_refine_branch_and_outcomes(client, fake_llm):
+    fake_llm.queue(PLANNER_ANALYSIS_WITHOUT_QUESTIONS)
+    fake_llm.queue(json.dumps({"steps": CANDIDATE_STEPS}))
+    plan = get_orchestrator().start_session("Plan a data migration")
+    session_id = plan.session_id
+    candidate_id = plan.candidate_plans[0].candidate_id
+
+    approved = client.post(f"/api/v1/sessions/{session_id}/candidates/{candidate_id}/approve")
+    assert approved.status_code == 200
+    approved_payload = approved.json()
+    assert approved_payload["approved_candidate_id"] == candidate_id
+    assert approved_payload["status"] == "AWAITING_APPROVAL"
+    assert [step["task"] for step in approved_payload["execution_graph"]] == [
+        "Audit the current database",
+        "Cut over production traffic",
+    ]
+    assert approved_payload["execution_graph"][1]["dependencies"] == [1]
+
+    refined = client.post(
+        f"/api/v1/sessions/{session_id}/candidates/{candidate_id}/refine",
+        json={"operation": "edit_step", "step_id": 1, "task": "Updated step"},
+    )
+    assert refined.status_code == 200
+    refined_payload = refined.json()
+    assert refined_payload["candidate"]["execution_graph"][0]["task"] == "Updated step"
+    assert refined_payload["execution_graph"][0]["task"] == "Updated step"
+
+    branched = client.post(
+        f"/api/v1/sessions/{session_id}/candidates/{candidate_id}/branch",
+        json={"title": "Branch"},
+    )
+    assert branched.status_code == 200
+    branch_payload = branched.json()
+    assert branch_payload["candidate"]["parent_candidate_id"] == candidate_id
+    assert branch_payload["candidate"]["title"] == "Branch"
+    assert branch_payload["candidate"]["execution_graph"][0]["task"] == "Updated step"
+
+    listed = client.get(f"/api/v1/sessions/{session_id}/candidates")
+    assert listed.status_code == 200
+    listed_payload = listed.json()
+    candidates_by_id = {candidate["candidate_id"]: candidate for candidate in listed_payload["candidates"]}
+    assert set(candidates_by_id) == {
+        candidate_id,
+        branch_payload["candidate"]["candidate_id"],
+    }
+    assert listed_payload["selected_candidate_id"] == candidate_id
+    assert listed_payload["approved_candidate_id"] == candidate_id
+
+    outcomes = client.get(f"/api/v1/sessions/{session_id}/outcomes")
+    assert outcomes.status_code == 200
+    outcome_events = {outcome["event_type"] for outcome in outcomes.json()["outcomes"]}
+    assert {
+        "candidate_approved",
+        "candidate_refined",
+        "candidate_branched",
+    } <= outcome_events
+
+    invalid = client.post(
+        f"/api/v1/sessions/{session_id}/candidates/{candidate_id}/refine",
+        json={"operation": "unknown_operation"},
+    )
+    assert invalid.status_code == 400
+    assert "Unsupported refine operation" in invalid.json()["detail"]
+
+
+def test_health_returns_healthy(client):
+    response = client.get("/health")
+
+    assert response.status_code == 200
+    assert response.json()["status"] == "healthy"
+
+
+def test_rate_limit_exception_handler_returns_429_contract():
+    request = Request(
+        {
+            "type": "http",
+            "method": "GET",
+            "path": "/",
+            "headers": [],
+            "client": ("127.0.0.1", 1),
+        }
+    )
+
+    exc: Any = SimpleNamespace(retry_after=30)
+    response = rate_limit_exception_handler(request, exc)
+
+    assert response.status_code == 429
+    body = json.loads(bytes(response.body))
+    assert "rate limit" in body["detail"].lower()
+    assert body["retry_after"] == "30"
+    assert response.headers["Retry-After"] == "30"

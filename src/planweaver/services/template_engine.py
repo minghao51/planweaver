@@ -16,8 +16,9 @@ class TemplateEngine:
             self.scenarios_path = Path(package_dir) / "scenarios"
         else:
             self.scenarios_path = Path(scenarios_path)
-        self.env = Environment()
+        self.env = Environment(variable_start_string="{", variable_end_string="}")
         self._scenarios: Dict[str, Scenario] = {}
+        self._scenario_aliases: Dict[str, Scenario] = {}
         self._load_scenarios()
 
     def _load_scenarios(self) -> None:
@@ -30,17 +31,21 @@ class TemplateEngine:
                     data = yaml.safe_load(f)
                     scenario = Scenario(**data)
                     self._scenarios[scenario.name] = scenario
+                    self._scenario_aliases[yaml_file.stem] = scenario
             except Exception as e:
                 print(f"Warning: Failed to load scenario {yaml_file}: {e}")
 
     def get_scenario(self, name: str) -> Optional[Scenario]:
-        return self._scenarios.get(name)
+        scenario = self._scenarios.get(name)
+        if scenario is not None:
+            return scenario
+        return self._scenario_aliases.get(name)
 
     def list_scenarios(self) -> list[str]:
         return list(self._scenarios.keys())
 
     def render_planner_prompt(self, scenario_name: str, user_intent: str, context: Dict[str, Any]) -> str:
-        scenario = self._scenarios.get(scenario_name)
+        scenario = self.get_scenario(scenario_name)
         if not scenario:
             return f"User Intent: {user_intent}\nContext: {context}"
 
@@ -48,7 +53,7 @@ class TemplateEngine:
         return template.render(user_intent=user_intent, **context)
 
     def render_executor_prompt(self, scenario_name: str, step_task: str, context: Dict[str, Any]) -> str:
-        scenario = self._scenarios.get(scenario_name)
+        scenario = self.get_scenario(scenario_name)
         if scenario is None:
             return f"Task: {step_task}\nContext: {context}"
 
@@ -56,7 +61,7 @@ class TemplateEngine:
         return template.render(task=step_task, **context)
 
     def validate_input(self, scenario_name: str, input_data: Dict[str, Any]) -> tuple[bool, list[str]]:
-        scenario = self._scenarios.get(scenario_name)
+        scenario = self.get_scenario(scenario_name)
         if not scenario:
             return True, []
 
@@ -68,7 +73,7 @@ class TemplateEngine:
         return len(errors) == 0, errors
 
     def validate_output(self, scenario_name: str, output: Any) -> tuple[bool, list[str]]:
-        scenario = self._scenarios.get(scenario_name)
+        scenario = self.get_scenario(scenario_name)
         if not scenario:
             return True, []
 

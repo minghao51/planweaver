@@ -1,6 +1,6 @@
 import pytest
-from src.planweaver.observer import Observer, ObservationResult
-from src.planweaver.models.plan import ExecutionStep, Plan
+from planweaver.observer import Observer, ObservationResult
+from planweaver.models.plan import ExecutionStep, Plan
 
 
 class TestObserverDriftDetection:

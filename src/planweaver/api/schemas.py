@@ -1,6 +1,6 @@
 import re
 from decimal import Decimal
-from typing import Any, Dict, List, Optional
+from typing import Any, Dict, List, Literal, Optional
 
 from pydantic import BaseModel, Field, field_validator
 
@@ -206,7 +206,7 @@ class OptimizerRequest(BaseModel):
     session_id: Optional[str] = Field(default=None, min_length=1, description="Session identifier")
     candidate_id: Optional[str] = Field(default=None, min_length=1, description="Selected candidate ID to optimize")
     selected_proposal_id: Optional[str] = Field(default=None, min_length=1, description="Legacy selected proposal ID")
-    optimization_types: list[str] = Field(
+    optimization_types: list[Literal["simplified", "enhanced", "cost-optimized"]] = Field(
         default=["simplified", "enhanced"], description="Types of variants to generate"
     )
     user_context: Optional[str] = Field(None, max_length=2000, description="Additional context from user")

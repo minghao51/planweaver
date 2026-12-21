@@ -1,7 +1,7 @@
 import pytest
 from unittest.mock import AsyncMock, patch
-from src.planweaver.models.plan import ExecutionStep, Plan
-from src.planweaver.scout import PreconditionScout, ScoutReport
+from planweaver.models.plan import ExecutionStep, Plan
+from planweaver.scout import PreconditionScout, ScoutReport
 
 
 class TestScoutPreconditionExtraction:
@@ -133,7 +133,7 @@ class TestScoutPlanAnnotation:
         assert result.execution_graph[1].preconditions == []
 
     def test_annotate_plan_with_results(self, scout, plan_with_steps):
-        from src.planweaver.scout import PreconditionResult
+        from planweaver.scout import PreconditionResult
 
         report = ScoutReport(
             preconditions=[
@@ -156,7 +156,7 @@ class TestScoutPlanAnnotation:
         assert result.execution_graph[0].preconditions[0].probe_result is True
 
     def test_annotate_plan_multiple_preconditions_same_step(self, scout):
-        from src.planweaver.scout import PreconditionResult
+        from planweaver.scout import PreconditionResult
 
         plan = Plan(
             session_id="test-123",
@@ -200,7 +200,7 @@ class TestScoutReport:
     """Tests for ScoutReport methods."""
 
     def test_has_failed_preconditions_true(self):
-        from src.planweaver.scout import PreconditionResult, ScoutReport
+        from planweaver.scout import PreconditionResult, ScoutReport
 
         report = ScoutReport(
             preconditions=[],
@@ -219,7 +219,7 @@ class TestScoutReport:
         assert report.has_failed_preconditions() is True
 
     def test_has_failed_preconditions_false(self):
-        from src.planweaver.scout import ScoutReport
+        from planweaver.scout import ScoutReport
 
         report = ScoutReport(
             preconditions=[],
@@ -230,14 +230,14 @@ class TestScoutReport:
         assert report.has_failed_preconditions() is False
 
     def test_format_failed_message_empty(self):
-        from src.planweaver.scout import ScoutReport
+        from planweaver.scout import ScoutReport
 
         report = ScoutReport(preconditions=[], failed=[], unverifiable=[])
 
         assert report.format_failed_message() == ""
 
     def test_format_failed_message_with_failures(self):
-        from src.planweaver.scout import PreconditionResult, ScoutReport
+        from planweaver.scout import PreconditionResult, ScoutReport
 
         report = ScoutReport(
             preconditions=[],
@@ -297,7 +297,7 @@ class TestScoutScoutPlan:
 
     @pytest.mark.asyncio
     async def test_scout_plan_with_successful_probe(self, scout):
-        from src.planweaver.probes.base import ProbeResult
+        from planweaver.probes.base import ProbeResult
 
         plan = Plan(
             session_id="test-123",
@@ -312,7 +312,7 @@ class TestScoutScoutPlan:
             ],
         )
 
-        with patch("src.planweaver.scout.run_probe", new_callable=AsyncMock) as mock_run:
+        with patch("planweaver.scout.run_probe", new_callable=AsyncMock) as mock_run:
             mock_run.return_value = ProbeResult(success=True, result=True)
 
             report = await scout.scout_plan(plan)
@@ -323,7 +323,7 @@ class TestScoutScoutPlan:
 
     @pytest.mark.asyncio
     async def test_scout_plan_with_failed_probe(self, scout):
-        from src.planweaver.probes.base import ProbeResult
+        from planweaver.probes.base import ProbeResult
 
         plan = Plan(
             session_id="test-123",
@@ -338,7 +338,7 @@ class TestScoutScoutPlan:
             ],
         )
 
-        with patch("src.planweaver.scout.run_probe", new_callable=AsyncMock) as mock_run:
+        with patch("planweaver.scout.run_probe", new_callable=AsyncMock) as mock_run:
             mock_run.return_value = ProbeResult(success=True, result=False)
 
             report = await scout.scout_plan(plan)
@@ -362,7 +362,7 @@ class TestScoutScoutPlan:
             ],
         )
 
-        with patch("src.planweaver.scout.run_probe", new_callable=AsyncMock) as mock_run:
+        with patch("planweaver.scout.run_probe", new_callable=AsyncMock) as mock_run:
             mock_run.side_effect = Exception("Probe failed")
 
             report = await scout.scout_plan(plan)
@@ -372,7 +372,7 @@ class TestScoutScoutPlan:
 
     @pytest.mark.asyncio
     async def test_scout_plan_unverifiable_unknown_type(self, scout):
-        from src.planweaver.probes.base import ProbeResult
+        from planweaver.probes.base import ProbeResult
 
         plan = Plan(
             session_id="test-123",
@@ -387,10 +387,8 @@ class TestScoutScoutPlan:
             ],
         )
 
-        with patch("src.planweaver.scout.run_probe", new_callable=AsyncMock) as mock_run:
-            mock_run.return_value = ProbeResult(
-                success=False, result=None, error="Unknown precondition type: unknown"
-            )
+        with patch("planweaver.scout.run_probe", new_callable=AsyncMock) as mock_run:
+            mock_run.return_value = ProbeResult(success=False, result=None, error="Unknown precondition type: unknown")
 
             report = await scout.scout_plan(plan)
 

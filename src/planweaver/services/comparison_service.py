@@ -27,7 +27,7 @@ class ProposalComparisonService:
     def __init__(self, planner, llm_gateway):
         self.planner = planner
         self.llm = llm_gateway
-        self._graph_cache: TTLCache[Tuple[str, str], List[ExecutionStep]] = TTLCache(
+        self._graph_cache: TTLCache[Tuple[str, str], List[ExecutionStep]] = TTLCache(  # pyright: ignore[reportAttributeAccessIssue]
             maxsize=_CACHE_MAX_SIZE, ttl=_CACHE_TTL_SECONDS
         )
 
@@ -155,44 +155,44 @@ class ProposalComparisonService:
 
         return common
 
-    def _has_similar_step(self, step: ExecutionStep, steps: List[ExecutionStep]) -> bool:
-        """Check if a similar step exists in the list."""
-        step_lower = step.task.lower()
-        step_words = set(step_lower.split())
+    def _tasks_similar(self, a: str, b: str) -> bool:
+        """Check whether two task descriptions are similar."""
+        a_lower = a.lower()
+        b_lower = b.lower()
 
-        for s in steps:
-            s_lower = s.task.lower()
-            s_words = set(s_lower.split())
+        # Direct match
+        if b_lower == a_lower:
+            return True
 
-            # Direct match
-            if s_lower == step_lower:
+        # Fuzzy match (if one contains the other)
+        if len(a_lower) > 5 and (a_lower in b_lower or b_lower in a_lower):
+            return True
+
+        # Word overlap match (if they share significant words)
+        a_words = set(a_lower.split())
+        b_words = set(b_lower.split())
+        if a_words and b_words:
+            overlap = a_words & b_words
+            # If more than half the words overlap (min 2 words), consider similar
+            min_words = min(len(a_words), len(b_words))
+            if len(overlap) >= max(2, min_words * 0.5):
                 return True
-
-            # Fuzzy match (if one contains the other)
-            if len(step_lower) > 5 and (step_lower in s_lower or s_lower in step_lower):
-                return True
-
-            # Word overlap match (if they share significant words)
-            if step_words and s_words:
-                overlap = step_words & s_words
-                # If more than half the words overlap (min 2 words), consider similar
-                min_words = min(len(step_words), len(s_words))
-                if len(overlap) >= max(2, min_words * 0.5):
-                    return True
 
         return False
+
+    def _has_similar_step(self, step: ExecutionStep, steps: List[ExecutionStep]) -> bool:
+        """Check if a similar step exists in the list."""
+        return any(self._tasks_similar(step.task, s.task) for s in steps)
 
     def _find_unique_steps(
         self, proposals: List[ProposalDetail], common_steps: List[StepSummary]
     ) -> Dict[str, List[StepSummary]]:
         """Find steps unique to each proposal."""
-        common_tasks = {s.task.lower() for s in common_steps}
-
         unique_by_proposal = {}
         for prop in proposals:
             unique = []
             for step in prop.full_execution_graph:
-                if step.task.lower() not in common_tasks:
+                if not any(self._tasks_similar(step.task, common.task) for common in common_steps):
                     unique.append(
                         StepSummary(
                             task=step.task,
@@ -290,7 +290,7 @@ class ProposalComparisonService:
         total_tokens = len(steps) * tokens_per_step
         cost = (total_tokens / 1_000_000) * price_per_m
 
-        return Decimal(str(round(cost, 4)))
+        return Decimal(str(round(cost, 8)))
 
     def _extract_risks(self, steps: List[ExecutionStep]) -> List[str]:
         """Extract risk factors from execution steps."""

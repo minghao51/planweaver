@@ -1,7 +1,7 @@
 import pytest
-from src.planweaver.negotiator import Negotiator
-from src.planweaver.models.plan import Plan, PlanStatus, ExecutionStep
-from src.planweaver.models.session import (
+from planweaver.negotiator import Negotiator
+from planweaver.models.plan import Plan, PlanStatus, ExecutionStep
+from planweaver.models.session import (
     SessionState,
     NegotiatorIntent,
     PlanMutation,
@@ -204,7 +204,7 @@ class TestNegotiatorContextBuilding:
         assert "FastAPI" in context
 
     def test_build_context_with_open_questions(self, negotiator):
-        from src.planweaver.models.plan import OpenQuestion
+        from planweaver.models.plan import OpenQuestion
 
         plan = Plan(
             session_id="test-123",

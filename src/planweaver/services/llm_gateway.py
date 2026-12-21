@@ -1,6 +1,6 @@
 import json
 import logging
-from typing import Any, AsyncIterator, Dict, Optional, Type, Union
+from typing import Any, Dict, Iterator, Optional, Type, Union
 
 import json_repair
 from google import genai
@@ -89,7 +89,7 @@ class LLMGateway:
         if response_format is not None:
             kwargs["response_format"] = response_format
 
-        response = completion(**kwargs)
+        response: Any = completion(**kwargs)
 
         content = self._normalize_content(response.choices[0].message.content, json_mode or response_format is not None)
         return self._format_response(model, content, self._extract_usage(response))
@@ -139,15 +139,15 @@ class LLMGateway:
 
         prepared_messages = self._prepare_messages(messages, json_mode)
 
-        response = await acompletion(model=model, messages=prepared_messages, max_tokens=max_tokens)
+        response: Any = await acompletion(model=model, messages=prepared_messages, max_tokens=max_tokens)
 
         content = self._normalize_content(response.choices[0].message.content, json_mode)
         return self._format_response(model, content, self._extract_usage(response))
 
-    def stream_complete(self, model: str, messages: list[dict], json_mode: bool = False) -> AsyncIterator[dict]:
+    def stream_complete(self, model: str, messages: list[dict], json_mode: bool = False) -> Iterator[dict]:
         prepared_messages = self._prepare_messages(messages, json_mode)
 
-        response = completion(model=model, messages=prepared_messages, stream=True)
+        response: Any = completion(model=model, messages=prepared_messages, stream=True)
 
         for chunk in response:
             if chunk.choices[0].delta.content:
